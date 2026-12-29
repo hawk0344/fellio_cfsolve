@@ -124,55 +124,93 @@ jobs:
           retention-days: 14
 
       - name: Report
+        if: always()
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          set -e
+          set -u
           ok=1
           [ "${{ steps.sitekey.outputs.code }}" = "0" ] || ok=0
           [ "${{ steps.page.outputs.code }}" = "0" ] || ok=0
           [ "${{ steps.iuam1.outputs.code }}" = "0" ] || ok=0
           [ "${{ steps.iuam2.outputs.code }}" = "0" ] || ok=0
           run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-          gh label create monitor --color FBCA04 --description "Turnstile monitor failure" 2>/dev/null || true
-          existing=$(gh issue list --label monitor --state open --json number --jq '.[0].number' || true)
-          if [ "$ok" = "1" ]; then
-            echo "all modes passed"
-            if [ -n "$existing" ]; then
-              gh issue comment "$existing" --body "Recovered: all modes passed in $run_url"
-              gh issue close "$existing"
-            fi
-            exit 0
-          fi
-          body=$(mktemp)
+
+          # Always surface the result in the run summary, independent of Issues.
           {
+            if [ "$ok" = "1" ]; then
+              echo "## monitor: PASS"
+            else
+              echo "## monitor: FAIL"
+            fi
+            echo
+            echo "| mode | exit |"
+            echo "| --- | --- |"
+            echo "| sitekey | ${{ steps.sitekey.outputs.code }} |"
+            echo "| page | ${{ steps.page.outputs.code }} |"
+            echo "| iuam1 (tools.ozeu.net) | ${{ steps.iuam1.outputs.code }} |"
+            echo "| iuam2 (capskip) | ${{ steps.iuam2.outputs.code }} |"
+            echo
             echo "Run: $run_url"
-            echo
-            echo "## sitekey mode (exit ${{ steps.sitekey.outputs.code }})"
-            echo '```'
-            tail -n 40 out/sitekey.log || true
-            echo '```'
-            echo
-            echo "## page mode (exit ${{ steps.page.outputs.code }})"
-            echo '```'
-            tail -n 40 out/page.log || true
-            echo '```'
-            echo
-            echo "## IUAM tools.ozeu.net (exit ${{ steps.iuam1.outputs.code }})"
-            echo '```'
-            tail -n 40 out/iuam1.log || true
-            echo '```'
-            echo
-            echo "## IUAM capskip challenge (exit ${{ steps.iuam2.outputs.code }})"
-            echo '```'
-            tail -n 40 out/iuam2.log || true
-            echo '```'
-            echo
-            echo "Artifacts (logs, fo dumps, decrypted payloads): $run_url"
-            echo "See AGENTS.md for the analysis workflow."
-          } > "$body"
-          if [ -n "$existing" ]; then
-            gh issue comment "$existing" --body-file "$body"
+            echo "Artifacts: \`monitor-${{ github.run_number }}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          # Issue reporting is best effort. A notifier failure must never mask
+          # the real solve result (see run 52528932844: issues were disabled).
+          has_issues=$(gh api "repos/$GITHUB_REPOSITORY" --jq '.has_issues' 2>/dev/null || echo false)
+          if [ "$has_issues" != "true" ]; then
+            echo "::warning::Issues are disabled on $GITHUB_REPOSITORY — skipping issue report (summary + artifacts only)"
           else
-            gh issue create --title "monitor: Turnstile/IUAM solve failed" --label monitor --body-file "$body"
+            gh label create monitor --color FBCA04 --description "Turnstile monitor failure" >/dev/null 2>&1 || true
+            existing=$(gh issue list --repo "$GITHUB_REPOSITORY" --label monitor --state open --json number --jq '.[0].number' 2>/dev/null || true)
+            if [ "$ok" = "1" ]; then
+              echo "all modes passed"
+              if [ -n "$existing" ]; then
+                gh issue comment "$existing" --repo "$GITHUB_REPOSITORY" --body "Recovered: all modes passed in $run_url" || true
+                gh issue close "$existing" --repo "$GITHUB_REPOSITORY" || true
+              fi
+            else
+              body=$(mktemp)
+              {
+                echo "Run: $run_url"
+                echo
+                echo "## sitekey mode (exit ${{ steps.sitekey.outputs.code }})"
+                echo '```'
+                tail -n 40 out/sitekey.log 2>/dev/null || true
+                echo '```'
+                echo
+                echo "## page mode (exit ${{ steps.page.outputs.code }})"
+                echo '```'
+                tail -n 40 out/page.log 2>/dev/null || true
+                echo '```'
+                echo
+                echo "## IUAM tools.ozeu.net (exit ${{ steps.iuam1.outputs.code }})"
+                echo '```'
+                tail -n 40 out/iuam1.log 2>/dev/null || true
+                echo '```'
+                echo
+                echo "## IUAM capskip challenge (exit ${{ steps.iuam2.outputs.code }})"
+                echo '```'
+                tail -n 40 out/iuam2.log 2>/dev/null || true
+                echo '```'
+                echo
+                echo "Artifacts (logs, fo dumps, decrypted payloads): $run_url"
+                echo "See AGENTS.md for the analysis workflow."
+              } > "$body"
+              if [ -n "$existing" ]; then
+                gh issue comment "$existing" --repo "$GITHUB_REPOSITORY" --body-file "$body" \
+                  || gh issue create --repo "$GITHUB_REPOSITORY" --title "monitor: Turnstile/IUAM solve failed" --label monitor --body-file "$body" \
+                  || echo "::warning::could not file the failure issue"
+              else
+                gh issue create --repo "$GITHUB_REPOSITORY" --title "monitor: Turnstile/IUAM solve failed" --label monitor --body-file "$body" \
+                  || echo "::warning::could not file the failure issue"
+              fi
+            fi
+          fi
+
+          # Explicit, deterministic job status. Delete these two lines if the job
+          # should stay green and only the issue/summary should carry the signal.
+          if [ "$ok" != "1" ]; then
+            echo "::error::one or more cfsolve modes failed — see artifacts monitor-${{ github.run_number }}"
+            exit 1
           fi
