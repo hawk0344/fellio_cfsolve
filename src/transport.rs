@@ -113,6 +113,17 @@ pub(crate) fn store_cookies(jar: &mut Jar, host: &str, values: &[String]) {
   }
 }
 
+pub fn log_headers(request: &Request, headers: &[(String, String)]) {
+  if std::env::var("CF_LOG_HEADERS").is_err() {
+    return;
+  }
+  eprintln!("         > {} {}", request.method, request.url);
+  for (name, value) in headers {
+    let value: String = value.chars().take(120).collect();
+    eprintln!("         > {name}: {value}");
+  }
+}
+
 pub fn headers_for(profile: &Profile, jar: &Jar, request: &Request) -> Vec<(String, String)> {
   let url = url::Url::parse(&request.url).expect("absolute url");
   let referrer = request.referrer.as_deref().and_then(|referrer| url::Url::parse(referrer).ok());
@@ -381,6 +392,7 @@ async fn perform(client: &wreq::Client, profile: &Profile, jar: &Arc<Mutex<Jar>>
     let jar = jar.lock().unwrap();
     headers_for(profile, &jar, &request)
   };
+  log_headers(&request, &headers);
   if request.kind == "document" && std::env::var("CF_LOG").is_ok() {
     eprintln!("         {} {} headers {:?}", request.method, &request.url[..request.url.len().min(80)], headers.iter().map(|(name, value)| format!("{name}={}", &value[..value.len().min(40)])).collect::<Vec<_>>());
   }

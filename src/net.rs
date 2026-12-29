@@ -144,6 +144,7 @@ pub fn send(request: Request, then: Continuation) {
           let locked = jar.lock().expect("cookie jar");
           crate::transport::headers_for(&crate::transport::profile(), &locked, &request)
         };
+        crate::transport::log_headers(&request, &headers);
         let outgoing = crate::http::HttpRequest { method: request.method.clone(), url: request.url.clone(), headers, body: request.body.clone(), context: request.context, kind: request.kind };
         let reply = crate::http::Reply::new(id, request.url.clone(), jar, sender.clone());
         transport.dispatch(outgoing, reply);

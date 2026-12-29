@@ -18,15 +18,15 @@ starting Chrome, Playwright or any other browser.
 - **CLI and Rust library.** `cf-solve` on the command line, `cfsolve` as a crate.
 
 Verified on `https://dashboard.nonecap.com/signup` (sitekey `0x4AAAAAADkESu5VN02iaX-3`, api.js
-build `17ee31ac63b7`, `h/g` route): a real 858-character Turnstile token is issued in about 3–9
-seconds per solve.
+build `17ee31ac63b7`, `h/g` route): a real Turnstile token (880 characters on macOS arm64, 858 on
+Linux, with the 29 Dec 2026 challenge build) is issued in about 3–9 seconds per solve.
 
 ### Tested sites
 
 | Site | Mode | Result |
 | --- | --- | --- |
-| `https://dashboard.nonecap.com/signup` | page / sitekey | token (858 chars), ~3–9 s |
-| `https://capskip.com/captcha-demo/cloudflare-turnstile/` | page / sitekey | token (858 chars), ~8 s |
+| `https://dashboard.nonecap.com/signup` | page / sitekey | token (858–880 chars), ~3–9 s |
+| `https://capskip.com/captcha-demo/cloudflare-turnstile/` | page / sitekey | token (858–880 chars), ~8 s |
 | `https://nopecha.com/demo/turnstile` | page | token (21-char test token), ~4 s |
 | `https://2captcha.com/demo/cloudflare-turnstile` | sitekey | token (21-char test token), ~3 s |
 | `https://tools.ozeu.net/` (IUAM) | challenge page | HTTP 200 + `cf_clearance`, ~8 s |
@@ -198,7 +198,9 @@ python3 tools/fo_diff.py /tmp/fo3.pt.bin.json /tmp/chrome-fo3.pt.bin.json
 ```
 
 `tools/cdp-capture.py` captures the same artefacts from a real Chrome (via blowser) as an oracle:
-the 128-byte session key, every `/fo/` request/response, the ray id and the final token.
+the 128-byte session key, every `/fo/` request/response (plus `fo-N-headers.json` with the request
+headers), the ray id and the final token. `CF_DUMP_SCRIPTS=<dir>` saves the challenge scripts and
+`CF_LOG_HEADERS=1` prints the solver's outgoing request headers for comparison.
 
 See [AGENTS.md](AGENTS.md) for the full step-by-step workflow when Cloudflare changes the
 challenge (new build, `fail 600010`, 400 on `fo2`, missing DOM API, …).

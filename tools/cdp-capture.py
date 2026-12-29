@@ -7,6 +7,7 @@ Writes into <outdir>:
   zc.json            the 128-byte session key (crypto.getRandomValues(128) inside the challenge iframe)
   fo-N-req.bin       raw POST bodies to /fo/ (N = 1, 2, 3)
   fo-N-resp.bin      response bodies
+  fo-N-headers.json  request headers sent with each /fo/ POST
   ray.txt            the challenge ray id
   result.json        {"token": "..."} when the widget succeeds
 
@@ -132,6 +133,8 @@ async def main():
                     raw = body.encode("latin-1")
                 with open(f"{OUT}/fo-{fo_count}-req.bin", "wb") as f:
                     f.write(raw)
+                with open(f"{OUT}/fo-{fo_count}-headers.json", "w") as f:
+                    json.dump(req.get("headers", {}), f, indent=1)
                 fo_reqs[(session, params.get("requestId"))] = fo_count
                 parts = url.split("/fo/")[1].split("/")
                 if len(parts) >= 2 and not ray["id"]:

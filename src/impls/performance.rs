@@ -673,8 +673,8 @@ thread_local! {
 }
 
 fn heap_sample<'s>(scope: &mut v8::PinScope<'s, '_>, realm: RealmId) -> HeapSample {
-  const RECORDED_TOTAL: f64 = 59174708.0;
-  const RECORDED_USED: f64 = 24739308.0;
+  const RECORDED_TOTAL: f64 = 90000000.0;
+  const RECORDED_USED: f64 = 72000000.0;
   let limit = crate::machine::value("jsHeapSizeLimit").and_then(|value| value.as_f64()).unwrap_or(4395630592.0);
   let at = now(realm);
   let previous = HEAP.with(|heap| *heap.borrow());

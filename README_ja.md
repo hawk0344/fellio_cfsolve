@@ -19,14 +19,14 @@ Rust 側（Chrome と同じ TLS フィンガープリント、BoringSSL）から
 - **CLI と Rust ライブラリ。** コマンドラインは `cf-solve`、クレートとしては `cfsolve`。
 
 `https://dashboard.nonecap.com/signup`（sitekey `0x4AAAAAADkESu5VN02iaX-3`、api.js build
-`17ee31ac63b7`、`h/g` ルート）で検証済み：1 回あたり約 3〜9 秒で、本物の 858 文字の Turnstile トークンが発行されます。
+`17ee31ac63b7`、`h/g` ルート）で検証済み：1 回あたり約 3〜9 秒で、本物の Turnstile トークン（2026-12-29 のチャレンジビルドで macOS arm64 は 880 文字、Linux は 858 文字）が発行されます。
 
 ### 動作確認済みサイト
 
 | サイト | モード | 結果 |
 | --- | --- | --- |
-| `https://dashboard.nonecap.com/signup` | ページ / sitekey | トークン（858 文字）、約 3〜9 秒 |
-| `https://capskip.com/captcha-demo/cloudflare-turnstile/` | ページ / sitekey | トークン（858 文字）、約 8 秒 |
+| `https://dashboard.nonecap.com/signup` | ページ / sitekey | トークン（858〜880 文字）、約 3〜9 秒 |
+| `https://capskip.com/captcha-demo/cloudflare-turnstile/` | ページ / sitekey | トークン（858〜880 文字）、約 8 秒 |
 | `https://nopecha.com/demo/turnstile` | ページ | トークン（21 文字のテストトークン）、約 4 秒 |
 | `https://2captcha.com/demo/cloudflare-turnstile` | sitekey | トークン（21 文字のテストトークン）、約 3 秒 |
 | `https://tools.ozeu.net/`（IUAM） | チャレンジページ | HTTP 200 + `cf_clearance`、約 8 秒 |
@@ -197,7 +197,9 @@ python3 tools/fo_diff.py /tmp/fo3.pt.bin.json /tmp/chrome-fo3.pt.bin.json
 ```
 
 `tools/cdp-capture.py` は実 Chrome（blowser 経由）から同じ成果物（128 バイトのセッションキー、
-`/fo/` のリクエスト/レスポンス、ray id、最終トークン）をオラクルとして採取します。
+`/fo/` のリクエスト/レスポンスとリクエストヘッダ `fo-N-headers.json`、ray id、最終トークン）を
+オラクルとして採取します。`CF_DUMP_SCRIPTS=<dir>` でチャレンジスクリプトを保存でき、
+`CF_LOG_HEADERS=1` でソルバーの送信ヘッダを表示して比較できます。
 
 Cloudflare がチャレンジを変更したとき（新ビルド、`fail 600010`、`fo2` で 400、未実装の DOM API など）の
 手順は [AGENTS.md](AGENTS.md) に詳しく書いてあります。

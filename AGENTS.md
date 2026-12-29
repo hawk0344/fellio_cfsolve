@@ -40,20 +40,24 @@ Key files:
 
 ## 2. Golden rules
 
-1. **Check upstream first.** Cloudflare changes the challenge every few weeks; proofofbots usually
-   pushes a fix within days. Before reverse-engineering anything:
+1. **Check upstream first — then patch it yourself if upstream is not there yet.** Cloudflare
+   changes the challenge every few weeks; proofofbots usually pushes a fix within hours or days.
+   Before reverse-engineering anything:
    ```sh
    git fetch upstream
    git log --oneline HEAD..upstream/main
    ```
    If there are new commits, merge them (`git merge upstream/main`), rebuild, and retest. Many
-   "new challenge" failures are already fixed upstream.
+   "new challenge" failures are already fixed upstream. If upstream has nothing yet (its README
+   says "BEING UPDATED", or the upstream issue tracker has no fix), diagnose and patch it here —
+   section 4.5 is the playbook and section 4.6 is a worked example (29 Dec 2026).
 2. **Do not hammer the endpoint.** Each solve sends 3 `/fo/` requests, 1 `/di/`, several `/eb/`.
    Repeated failures in a short window can return `400020` / `600010`; wait a bit before retrying.
 3. **Change as little as possible.** The environment is a recorded fingerprint; a wrong value in one
    probe can fail `fo3` with `600010`. Prefer matching a real Chrome capture over guessing.
-4. **Verify with a real token.** A solve is only fixed when `--turnstile` prints a token (858 chars,
-   starts with `1.`) and exits 0. Check both page mode and `--sitekey` mode.
+4. **Verify with a real token.** A solve is only fixed when `--turnstile` prints a token (starts
+   with `1.`; 858–880 chars depending on build and platform on 29 Dec 2026) and exits 0. Check both
+   page mode and `--sitekey` mode.
 5. **Never commit secrets.** `proxies.txt` and any proxy credentials stay out of the repo.
 
 ## 3. Triage: what failed?
@@ -179,11 +183,200 @@ base64 blobs, timestamps, random numbers. What remains is the fingerprint differ
 | Global names / API surface (missing or extra globals) | `profiles/mac/realm-shape.json`, `data/chrome-shape.json`, `src/shape.rs` |
 | CSS computed styles / system colors | `src/impls/css.rs`, `src/impls/css_values.rs`, `profiles/mac/computed-style-chrome-158.json` |
 | AudioContext / WebRTC / media | `src/impls/audio.rs`, `src/impls/webrtc.rs`, `src/impls/media.rs` |
+| `console.*` logging semantics (Error `name`/`message` reads) | `src/impls/scripts.rs` (`extend_console`) |
+| `performance.memory` / heap numbers | `src/impls/performance.rs` (`heap_sample`) |
 | `document.referrer`, iframe URL, `crossOriginIsolated` | `src/impls/frames.rs`, `src/impls/window.rs` |
 | Request headers / `nextHopProtocol` / TLS | `src/transport.rs`, `src/http.rs` |
 
 Workflow: fix one area → rebuild → re-dump → re-decrypt → re-diff. Stop when the only remaining
 diffs are session-random values, then run the solver and check for a token.
+
+### 4.5 Patching a new challenge build ahead of upstream
+
+Upstream usually ships a fix within hours or a day. When it has not (upstream README says
+"BEING UPDATED", or `git log HEAD..upstream/main` is empty and the upstream issue tracker has no
+fix), diagnose and patch it here. Section 4.6 is a worked example (29 Dec 2026).
+
+#### 4.5.1 What changes between builds
+
+| Moving part | How to see it | Notes |
+| --- | --- | --- |
+| Iframe orchestrator script | `script run realm 1 <bytes> bytes <url>` in the `CF_LOG=1` timeline; `CF_DUMP_SCRIPTS` | Obfuscated (encoded string table, random `_<hex>` identifiers), so grepping the file for API names usually finds nothing. The size varies per session even for the same build (793–850 KB observed) because the random identifiers differ — treat size as a hint only. |
+| `api.js` build id | `/turnstile/v0/g/<build>/api.js` in the log | Can stay the same while the orchestrator changes (it did on 29 Dec: `17ee31ac63b7`). |
+| `/fo/` payload sizes | `ls -la` of `CF_DUMP_FO` | fo1 ~1.9 KB, fo2 ~70–72 KB, fo3 ~73–75 KB, with ~1 KB session-to-session noise. Decrypt and compare content before drawing conclusions. |
+| Payload sections | Decrypt (4.2) and look at the type-map sections | Section names are the classifier's type codes: `s` string, `N` native function, `o` object, `F`/`T` false/true, `u` undefined, `x` null, `a` array, `v` value, `e` error. A section Chrome has and the solver lacks is a probe the solver never reports. |
+| Token length | summary line `turnstile token N chars` | Varies by build and platform (858–880 on the 29 Dec 2026 build: 880 on macOS arm64, 858 on the Ubuntu CI runner). Never assert on it. |
+| `s16` payload constant | Decryption yields garbage / no deflate | Fixed per build; re-derive from the script if the format changes. |
+| Server verdict | `message 1->0 event=fail ... "code":"600010"` | `600010` after fo3 = the server rejected the fo3 payload. `400` on fo2 = an early probe failed. |
+
+#### 4.5.2 Compare the failing run with the last good run
+
+1. Run the failing mode with every dump enabled:
+
+```sh
+rm -rf /tmp/red-fo /tmp/red-keys /tmp/red-scripts
+CF_LOG=1 CF_DUMP_FO=/tmp/red-fo CF_DUMP_KEYS=/tmp/red-keys CF_DUMP_SCRIPTS=/tmp/red-scripts \
+  ./target/release/cf-solve https://dashboard.nonecap.com/signup --turnstile --sitekey 0x4AAAAAADkESu5VN02iaX-3 --wait 40 \
+  > /tmp/red.log 2>&1
+```
+
+2. Download the last green monitor artifact (or use a local green run from before the break):
+
+```sh
+gh run list --workflow monitor --limit 10
+gh run download <run-id> -n monitor-<run-number> -D /tmp/green
+```
+
+3. Diff the timelines. The monitor logs are `CF_LOG=1` output, so the cheapest signals are there:
+
+```sh
+diff <(grep -E 'script run|/fo/|message |summary|script error' /tmp/green/sitekey.log) \
+     <(grep -E 'script run|/fo/|message |summary|script error' /tmp/red.log)
+```
+
+What to look for:
+- Server verdict: `message 1->0 event=fail ... "code":"600010"` after fo3 (the payload was
+  rejected) vs `message 1->0 event=complete` (success). On 29 Dec the failing run got `fail` right
+  after fo3 where the green run got `complete`.
+- postMessage order: on 29 Dec the `meow`/`food` handshake appeared after `interactiveBegin` (after
+  the click) in the failing run, where the green run had it before `interactiveBegin`.
+- `script error` lines: e.g. `TurnstileError: ... 600010` in the listener is the *consequence* of
+  the fail, not a missing DOM API. A `script error [page] TypeError` is a missing API (section 6).
+- `/fo/` request/response sizes and `script run realm 1 ... bytes` size: hints only — both vary
+  session to session (script 793–850 KB, fo2/fo3 ±1 KB) for the same build. A big jump (like the
+  ~10 KB orchestrator growth on 29 Dec) is worth checking, but decrypt the payloads to confirm.
+- `/fo/` file indices in `CF_DUMP_FO` are the session-wide request counter, so the three Turnstile
+  payloads are not 1/2/3 (they were fo-4/9/10 in the green 29 Dec run).
+
+4. If the timeline stalls before fo3 or shows `missing call X` / `illegal constructor X` with
+   `CF_MISSING=1`, it is a missing API (section 6). If all three `/fo/` are sent and `fail 600010`
+   comes back, it is a fingerprint problem — continue with 4.5.3.
+
+#### 4.5.3 Compare with a real Chrome oracle
+
+If a real Chrome still gets a token on the same URL, the server-side checks are unchanged and the
+difference is in the values the solver reports. Capture Chrome with `tools/cdp-capture.py`
+(section 4.3), decrypt its fo1–fo3 and compare:
+
+```sh
+python3 tools/fo_diff.py /tmp/red-fo/fo-10-req.pt.bin.json /tmp/chrome-fo3.pt.bin.json
+```
+
+- Ignore `_<24hex>` identifiers, URLs containing the ray id, ICE candidates, base64 blobs,
+  timestamps and random numbers.
+- The payload is a reverse map `(value, keys[])` grouped by value type code, so a difference shows
+  up as a key name like `d.cookie`, `n.hardwareConcurrency`, `s.colorDepth` or `o._<hash>` next to
+  the value the solver returned. Prefixes: `n.` = `navigator`, `d.` = `document`, `s.` = `screen`,
+  `o.` = other objects, `n.cpuPerformance` / `d.*` / `n.*` DOM constants. Those names point at the
+  impl to patch (table in 4.4).
+- Compare request headers too: `fo-N-headers.json` from `cdp-capture.py` against
+  `CF_LOG_HEADERS=1` (section 8). On 29 Dec the headers were identical — not every change is a
+  header change.
+- A section that only Chrome has (29 Dec: `e`, the error section) or a value that differs is a
+  probe to reproduce. If the string diff is empty, the difference is in behaviour the payload does
+  not show directly (side effects, WebGPU readback pixels, console handling, heap numbers) — use
+  4.5.4.
+
+#### 4.5.4 Runtime introspection (when the payload diff is empty)
+
+The orchestrator script is obfuscated, but the solver can instrument the environment it runs in:
+
+- `CF_MISSING=1` — logs every call into an API the solver does not implement (`missing call X`).
+  New challenge builds often start calling a method that was previously unused.
+- `CF_DEBUG=1` — routes `console.*` from the challenge script to the host log.
+- `CF_INJECT=<js>` — injects JS into every realm before the page scripts run. Use it to wrap an API
+  and see how the challenge uses it, e.g.:
+  ```sh
+  CF_INJECT='(() => { const d = console.dir; console.dir = function(...a) { console.error("console.dir called", a.length); return d.apply(this, a); }; })()' \
+    ./target/release/cf-solve https://dashboard.nonecap.com/signup --turnstile --sitekey 0x4AAAAAADkESu5VN02iaX-3 --wait 40
+  ```
+  Wrap `GPUDevice.prototype.createShaderModule` / `GPUQueue.prototype.writeBuffer`,
+  `console.dir`/`dirxml`/`table`, `performance.memory` getters, `navigator.gpu.requestAdapter`,
+  `Error.prototype` accessors, etc. to see which probes the new script runs and with what
+  arguments.
+- `CF_RECORD_KEYS=1` — prints `record gpu <key>` while recording WebGPU shader pixels (see
+  `src/impls/webgpu.rs`); compare the keys the solver records with the shaders the script compiles.
+- `CF_DUMP_SCRIPTS=<dir>` — keep a copy of the orchestrator script per build
+  (`realm1-<bytes>-<reversed-url>.js`); old copies in `/tmp/scripts-*` are the baseline for the
+  next change.
+- `CF_LOG_HEADERS=1` — print every outgoing request's headers (values truncated to 120 chars) to
+  compare against Chrome's `fo-N-headers.json`.
+
+Typical findings from this step on 29 Dec:
+- `console.dir`/`dirxml`/`table` were called with native `Error` objects, and Chrome's console
+  reads `error.name` / `error.message` when logging them (the solver's `console.dir` did not).
+- The WebGPU probe compiled a WGSL triangle shader with randomized `_<hex>` identifiers and read
+  back a 16×16 texture (`bytesPerRow` 256). The solver hashed the shader source to look up recorded
+  pixels, so the randomized names missed the cache and the buffer stayed empty.
+- `performance.memory` heap numbers were read as heap samples.
+
+#### 4.5.5 Where to patch
+
+| Probe | File |
+| --- | --- |
+| WebGPU shader hashing / readback pixels / adapter+device features and limits | `src/impls/webgpu.rs`, `profiles/mac/machine.json` (`gpu.adapter`, `gpu.wgslFeatures`, `gpu.device`) |
+| `console.*` semantics (what Chrome reads when logging values) | `src/impls/scripts.rs` (`extend_console`) |
+| `performance.memory` heap numbers | `src/impls/performance.rs` (`heap_sample`) |
+| `navigator` / `screen` / `window` / UA-CH | `src/impls/navigator.rs`, `src/impls/window.rs`, `profiles/mac/profile.json`, `profiles/mac/user-agent-data.json` |
+| Canvas / WebGL | `src/impls/canvas.rs`, `src/impls/webgl.rs` |
+| Fonts / text metrics | `src/impls/text_metrics.rs`, `profiles/mac/*fonts*`, `profiles/mac/*metrics*` |
+| CSS / computed styles | `src/impls/css.rs`, `src/impls/css_values.rs` |
+| DOM / missing API surface | `src/impls/*.rs`, `profiles/mac/realm-shape.json`, `data/chrome-shape.json` |
+
+Rules of thumb:
+- Match real Chrome (capture it) instead of guessing values; one wrong probe fails fo3.
+- When the challenge randomizes identifiers in generated code, normalize them before hashing or
+  comparing (see `without_random_names` in `src/impls/webgpu.rs`).
+- When a probe reads a list (GPU features, limits, languages), the order matters as much as the
+  contents — keep `profiles/mac/machine.json` in Chrome's enumeration order.
+- Keep patches small and isolated so the next upstream merge is easy; when upstream fixes the same
+  thing, drop our version and take theirs (section 7).
+
+#### 4.5.6 Verify and ship a self-patch
+
+1. `cargo build --release --bin cf-solve --bin cf-server`
+2. Run all four modes (section 9) — token printed, exit 0, no `script error`.
+3. Re-dump the failing mode and re-decrypt; the diff against Chrome should be empty apart from
+   session-random values.
+4. Commit with a message naming the challenge build and what changed; push `main`.
+5. Trigger the monitor to confirm on CI and let it update the issue:
+   ```sh
+   gh workflow run monitor.yml
+   gh run watch
+   ```
+6. Comment on the monitor issue with the cause, the patch and the run URL, then close it. The
+   monitor only auto-closes issues labelled `monitor`; manually opened issues (like #2) need a
+   manual close.
+
+### 4.6 Worked example: the 29 Dec 2026 challenge change
+
+Symptoms: since 2026-12-29 ~13:17Z all four modes failed — Turnstile `600010` right after the
+third `/fo/` (`message 1->0 event=fail ... "code":"600010"`, `TurnstileError: ... 600010.`),
+IUAM issued `cf_clearance` but the next navigation returned 403. A real Chrome on the same URL
+still got a token.
+
+What the diff showed:
+- api.js build unchanged (`17ee31ac63b7`); orchestrator script grew (~816,776 → ~826,974 bytes in
+  the compared runs — session-to-session size noise is ±20 KB, so this is a hint).
+- `/fo/` request sizes grew slightly: fo1 1,945 → 1,937, fo2 70,833 → 71,857, fo3 73,241 → 74,121
+  bytes (within session noise).
+- `meow`/`food` handshake moved after `interactiveBegin` (after the click); the server answered
+  `fail` instead of `complete` right after fo3.
+- Decrypted payloads had the same sections and probe strings as before; Chrome's payload had an
+  extra `e` (error) section the solver never produced.
+- Request headers, TLS and request order matched Chrome.
+
+The probes the new build added, and the fix (upstream `81bc7e2`, tag `v1.2.0`, merged as `6f1cbba`):
+- WebGPU triangle render + pixel readback with randomized WGSL identifiers → `without_random_names()`
+  in `code_key()` and a `probe_triangle()` fallback for the 16×16 / 256-byte-row buffer
+  (`src/impls/webgpu.rs`).
+- `console.dir`/`dirxml`/`table` read `name`/`message` of native Errors → `error_reading_log`
+  wrapper in `src/impls/scripts.rs`.
+- `performance.memory` heap sample numbers raised (`RECORDED_TOTAL` 59,174,708 → 90,000,000,
+  `RECORDED_USED` 24,739,308 → 72,000,000 in `src/impls/performance.rs`).
+- WebGPU `wgslFeatures` / `features` / `limits` order in `profiles/mac/machine.json`.
+- Token length became 880 chars on macOS arm64 (858 on the Ubuntu CI runner with the same build —
+  the length varies by build and platform).
 
 ## 5. Where the Turnstile flow lives
 
@@ -293,11 +486,12 @@ Next.js link prefetching).
 ## 7. Updating from upstream
 
 ```sh
-git fetch upstream
+git fetch upstream --tags
 git log --oneline HEAD..upstream/main
 git merge upstream/main
-# resolve conflicts (usually src/impls/mod.rs, src/net.rs, src/impls/trace.rs)
-cargo build --release --bin cf-solve
+# resolve conflicts (src/impls/mod.rs, src/net.rs, src/impls/trace.rs; on 29 Dec also README.md,
+# .github/workflows/release.yml and .gitignore)
+cargo build --release --bin cf-solve --bin cf-server
 ./target/release/cf-solve https://dashboard.nonecap.com/signup --turnstile --wait 40
 ```
 
@@ -305,7 +499,18 @@ cargo build --release --bin cf-solve
   `message_channel.rs` / `observers.rs` and their `mod.rs` entries.
 - Keep the `CF_DUMP_FO` / `CF_DUMP_KEYS` hooks (they are small and only active when the env vars
   are set).
+- Keep our fork's `README.md` and `.github/workflows/release.yml` on conflict (`git checkout --ours`
+  then `git add`); take the union of `.gitignore`.
+- Upstream carries extras we do not ship (`bindings/` node/python, `public/` dashboard,
+  `images/api.png`). After a merge, drop them: `git rm -r bindings public images/api.png`.
+  Upstream is a reference for the solver fixes only — the fork keeps its own CLI, docs and
+  workflows.
 - `git remote -v` should show `origin` = this repo and `upstream` = proofofbots.
+- After pushing a merged fix, trigger the monitor and watch it confirm on CI:
+  ```sh
+  gh workflow run monitor.yml
+  gh run watch
+  ```
 
 ## 8. Debug environment variables
 
@@ -313,6 +518,7 @@ cargo build --release --bin cf-solve
 | --- | --- |
 | `CF_LOG=1` | Timeline to stderr: requests, responses, postMessages, script runs, JS timings. |
 | `CF_ERRORS=1` | Log script errors even without `CF_LOG`. |
+| `CF_LOG_HEADERS=1` | Print every outgoing request's headers (values up to 120 chars) to compare with Chrome's `fo-N-headers.json`. |
 | `CF_DUMP_FO=<dir>` | Save `/fo/` request/response bodies (`fo-<index>-req.bin`, `fo-<index>-resp.bin`). |
 | `CF_DUMP_KEYS=<dir>` | Save session keys (`key-<index>-<label>.bin`). |
 | `CF_DUMP_SCRIPTS=<dir>` | Save every executed script (`realm<N>-<len>-<url>.js`). |
@@ -345,7 +551,8 @@ cargo build --release --bin cf-solve
 ./target/release/cf-solve https://dashboard.nonecap.com/signup --turnstile --sitekey 0x4AAAAAADkESu5VN02iaX-3 --wait 40 --json
 ```
 
-- Token printed (858 chars, starts with `1.`), exit code 0.
+- Token printed (starts with `1.`; 858–880 chars on the 29 Dec 2026 build depending on platform),
+  exit code 0.
 - `--json` shows `"cleared": true, "verdict": "passed"`.
 - Run each mode 2–3 times; check the summary line (`escalated: checkbox shown and clicked` or
   `passed without checkbox`).
@@ -359,6 +566,8 @@ cargo build --release --bin cf-solve
   ```
   Both should print `"cleared": true`, `"status": 200`, a `cf_clearance` cookie and the cleared
   page body (`OZEU Web Tool Portal` / `Cloudflare Challenge Demo`).
+- CI confirmation: `gh workflow run monitor.yml && gh run watch` builds on Ubuntu and runs all
+  four modes; on success the monitor comments "Recovered" and closes issues labelled `monitor`.
 
 ## 10. Known pitfalls
 
@@ -373,3 +582,12 @@ cargo build --release --bin cf-solve
 - `--sitekey` mode serves a synthetic page at the URL you pass, so the origin must match the
   sitekey's allowed hostnames (use the real site URL).
 - Builds are slow (fat LTO): first build ~3–4 min, incremental ~1–2 min.
+- The challenge can change without the `api.js` build id changing (29 Dec 2026: build stayed
+  `17ee31ac63b7` while the orchestrator grew ~10 KB). Compare `script run realm 1 ... bytes` and
+  `/fo/` sizes between runs, not just the build id.
+- Token length varies by build and platform (858–880 on the 29 Dec 2026 build); don't assert on
+  the length. The orchestrator script size also varies per session (random identifiers), so neither
+  is a reliable change signal on its own.
+- The orchestrator script is obfuscated and uses random `_<hex>` identifiers per run, so plain
+  string search in the dumped script rarely finds API names; rely on runtime logs and payload
+  diffs (section 4.5).
