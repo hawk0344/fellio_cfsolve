@@ -19,6 +19,10 @@ path = "src/bin/cf-request.rs"
 name = "cf-sites"
 path = "src/bin/cf-sites.rs"
 
+[[bin]]
+name = "cf-server"
+path = "src/bin/cf-server.rs"
+
 [dependencies]
 brotli = "8"
 flate2 = "1"

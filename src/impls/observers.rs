@@ -1,5 +1,4 @@
 use crate::bindings::{v8_str, Kind, Throw};
-use crate::dom::ObjId;
 use crate::h;
 use crate::host::{self, Backing};
 use crate::impls::util::*;

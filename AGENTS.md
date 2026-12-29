@@ -32,6 +32,11 @@ Key files:
 | `profiles/mac/` | Recorded macOS Chrome 159 profile: `profile.json` (UA, screen, window, languages), `user-agent-data.json`, `machine.json` (time zone, GPU, device limits, window position), `realm-shape.json` (global names), `canvas-chrome-158-linux.json` (font widths), `computed-style-chrome-158.json`, etc. |
 | `data/chrome-shape.json` | Recorded interface shapes (prototypes, property order, descriptors). |
 | `tools/` | Analysis tools: `fo_decrypt.py`, `fo_diff.py`, `cdp-capture.py`. |
+| `src/bin/cf-server.rs` | Parallel HTTP server (`GET /health`, `POST /solve`, `POST /solve-many`); `CF_LISTEN`, `CF_CONCURRENCY`; see `docs/parallel-server.md`. |
+| `src/bin/cf-sites.rs`, `cf-request.rs`, `cf-fetch.rs` | Site suite runner and HTTP utilities. |
+| `.github/workflows/monitor.yml` | 5-hourly monitor: solves Turnstile (sitekey + page) and IUAM pages, uploads dumps, opens/updates a `monitor` issue on failure. |
+| `.github/workflows/build.yml` | Cross-platform artifacts (`cf-solve`, `cf-server`) for macOS (arm64 + `macos-15-intel`), Windows and Linux. |
+| `.github/workflows/release.yml` | Tagged release artifacts. |
 
 ## 2. Golden rules
 
@@ -240,6 +245,30 @@ When an IUAM page fails:
 - `tests/sites.txt` includes two IUAM targets (`tools.ozeu.net`, `capskip.com/captcha-demo/cloudflare-challenge/`);
   `cf-sites` runs them and checks the cleared body marker.
 
+### 5.2 Parallel server (`cf-server`)
+
+`src/bin/cf-server.rs` wraps the solver in a small HTTP server for concurrent solves:
+
+```sh
+cargo build --release --bin cf-server
+CF_LISTEN=127.0.0.1:8080 CF_CONCURRENCY=4 ./target/release/cf-server
+curl -s http://127.0.0.1:8080/health
+curl -s -X POST http://127.0.0.1:8080/solve -d '{"url":"https://tools.ozeu.net/","wait":40}'
+curl -s -X POST http://127.0.0.1:8080/solve -d '{"url":"https://dashboard.nonecap.com/signup","sitekey":"0x4AAAAAADkESu5VN02iaX-3","wait":40}'
+curl -s -X POST http://127.0.0.1:8080/solve-many -d '{"jobs":[{"url":"https://tools.ozeu.net/"}],"concurrency":2}'
+```
+
+- `CF_CONCURRENCY` caps simultaneous solves; each `/solve` takes one permit and each `/solve-many`
+  takes one permit per concurrent job (up to its `concurrency`). When no permit is free the server
+  answers `429`.
+- Request fields: `url`, `wait` (1–300 s), `clearance_only` (default true), `proxy`,
+  `secondary_proxy`, `country`, `seed`, `synthetic`, `include_body`, `turnstile`, `sitekey`,
+  `action`, `cdata`. Batches accept at most 64 jobs.
+- The server fetches arbitrary URLs and runs challenge JavaScript: bind it to loopback behind an
+  authenticated proxy, never expose it as an open proxy.
+- When changing the server, rebuild it and re-run the four curl calls above (health, IUAM solve,
+  Turnstile solve, batch) plus a `429` check with `CF_CONCURRENCY=1` and two parallel requests.
+
 ## 6. Adding a missing DOM API (page mode)
 
 When the real page fails with `illegal constructor X` or `missing call X`:
@@ -321,6 +350,8 @@ cargo build --release --bin cf-solve
 - Run each mode 2–3 times; check the summary line (`escalated: checkbox shown and clicked` or
   `passed without checkbox`).
 - No `script error` lines in the log.
+- Parallel server: `cargo build --release --bin cf-server`, then check `/health`, `/solve` (IUAM
+  and Turnstile `sitekey`), `/solve-many`, and `429` when `CF_CONCURRENCY` is saturated.
 - IUAM / Managed Challenge pages:
   ```sh
   ./target/release/cf-solve https://tools.ozeu.net/ --wait 40 --json

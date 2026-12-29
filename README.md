@@ -111,6 +111,32 @@ cf-solve https://tools.ozeu.net/ --wait 40 --clearance-only  # stops as soon as 
 `cf_clearance` is bound to the exit IP address and the user agent, so reuse the headers from
 `--clearance` (or the same `--proxy` and profile) for follow-up requests.
 
+## Parallel server
+
+See [docs/parallel-server.md](docs/parallel-server.md) for the full API, independence and
+deployment details.
+
+Build and run the HTTP server:
+
+```sh
+cargo build --release --bin cf-server
+CF_LISTEN=127.0.0.1:8080 CF_CONCURRENCY=4 ./target/release/cf-server
+```
+
+Every solve gets its own thread, V8 isolate, cookie jar and identity. `CF_CONCURRENCY` caps
+simultaneous solves (default: available CPU parallelism).
+
+Endpoints:
+
+- `GET /health` -> `{ "ok": true, "solver": "cfsolve-v8" }`
+- `POST /solve` with `{ "url": "https://...", "wait": 40, "clearance_only": true }`
+  (add `"turnstile": true` for a widget page, or `"sitekey": "0x..."` with optional `action` / `cdata`)
+- `POST /solve-many` with `{ "jobs": [{ "url": "..." }], "concurrency": 2 }` (up to 64 jobs)
+
+Responses include `cookies`, `cookie_header`, `headers`, `user_agent`, `elapsed_ms` and the
+solve `exit` (or `turnstile` for widgets). Reuse those headers and the same egress IP when sending
+later requests.
+
 ## How it works
 
 1. `api.js` is fetched and executed in a V8 isolate. It creates the challenge iframe

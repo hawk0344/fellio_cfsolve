@@ -112,6 +112,29 @@ cf-solve https://tools.ozeu.net/ --wait 40 --clearance-only  # cf_clearance が�
 `cf_clearance` は出口 IP と User-Agent に紐づくので、後続リクエストには `--clearance` のヘッダ（または同じ
 `--proxy` とプロファイル）を使ってください。
 
+## 並列サーバー（cf-server）
+
+`cf-server` は V8 エンジンを HTTP でラップした並列ソルブサーバーです。詳細な API・独立性・
+デプロイの注意は [docs/parallel-server.md](docs/parallel-server.md) を参照してください。
+
+```sh
+cargo build --release --bin cf-server
+CF_LISTEN=127.0.0.1:8080 CF_CONCURRENCY=4 ./target/release/cf-server
+```
+
+各ソルブは独自のスレッド・V8 isolate・Cookie jar・identity を持ち、`CF_CONCURRENCY` が同時ソルブ数を
+制限します（既定は CPU 並列度）。
+
+エンドポイント：
+
+- `GET /health` → `{ "ok": true, "solver": "cfsolve-v8" }`
+- `POST /solve` — `{ "url": "https://...", "wait": 40, "clearance_only": true }`
+  （ウィジェットは `"turnstile": true`、または `"sitekey": "0x..."` + 任意で `action` / `cdata`）
+- `POST /solve-many` — `{ "jobs": [{ "url": "..." }], "concurrency": 2 }`（最大 64 ジョブ）
+
+レスポンスには `cookies` / `cookie_header` / `headers` / `user_agent` / `elapsed_ms` / `exit`
+（ウィジェットは `turnstile`）が含まれます。後続リクエストには同じヘッダと出口 IP を使ってください。
+
 ## 仕組み
 
 1. `api.js` を取得して V8 isolate 内で実行。チャレンジ iframe
