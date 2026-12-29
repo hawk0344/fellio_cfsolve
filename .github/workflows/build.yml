@@ -22,24 +22,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: macos-x86_64
-            os: macos-15-intel
-            artifact: cfsolve-macos-x86_64
           - name: windows-x86_64
             os: windows-latest
             artifact: cfsolve-windows-x86_64
-          - name: linux-x86_64
-            os: ubuntu-latest
-            artifact: cfsolve-linux-x86_64
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Linux build tools
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y nasm cmake clang libclang-dev
-
       - name: Install NASM (Windows)
-        if: runner.os == 'Windows'
         shell: pwsh
         run: |
           choco install nasm -y --no-progress
@@ -62,28 +51,7 @@ jobs:
       - name: Build release binaries
         run: cargo build --release --locked --bin cf-solve --bin cf-server
 
-      - name: Upload macOS binaries
-        if: runner.os == 'macOS'
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ matrix.artifact }}
-          path: |
-            target/release/cf-solve
-            target/release/cf-server
-          if-no-files-found: error
-
-      - name: Upload Linux binaries
-        if: runner.os == 'Linux'
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ matrix.artifact }}
-          path: |
-            target/release/cf-solve
-            target/release/cf-server
-          if-no-files-found: error
-
       - name: Upload Windows binaries
-        if: runner.os == 'Windows'
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}
