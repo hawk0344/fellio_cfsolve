@@ -12,6 +12,7 @@ jobs:
         with:
           ref: main
           fetch-depth: 0
+          persist-credentials: false
       - name: Merge upstream
         run: |
           git config user.name "github-actions[bot]"
@@ -19,6 +20,6 @@ jobs:
           git remote add upstream https://github.com/fellio/cfsolve.git
           git fetch upstream --tags --force
           git merge --no-edit -X ours upstream/main
-          git push https://x-access-token:${GH_PAT}@github.com/hawk0344/fellio_cfsolve.git HEAD:main
+          git push "https://x-access-token:${GH_PAT}@github.com/hawk0344/fellio_cfsolve.git" HEAD:main
         env:
           GH_PAT: ${{ secrets.GH_PAT }}
